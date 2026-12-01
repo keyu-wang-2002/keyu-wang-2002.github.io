@@ -16,6 +16,8 @@
       href: "https://github.com/keyu-wang-2002/DepthBench/tree/main"
     - label: "project"
       href: "https://keyu-wang-2002.github.io/DepthBench-Website/"
+    - label: "checkpoints"
+      href: "https://huggingface.co/aspect-ratio-scaling"
 
 - title: "One LR Doesn't Fit All: Heavy-Tail Guided Layerwise Learning Rates for LLMs"
   href: "https://arxiv.org/pdf/2605.22297"
@@ -58,6 +60,8 @@
   links:
     - label: "arXiv"
       href: "https://arxiv.org/abs/2406.17532"
+    - label: "source"
+      href: "https://aclanthology.org/2024.findings-emnlp.141/"
 
 - title: "An Embedding-based Approach to Inconsistency-tolerant Reasoning with Inconsistent Ontologies"
   href: "https://arxiv.org/pdf/2304.01664"
