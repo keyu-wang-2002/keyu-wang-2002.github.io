@@ -504,7 +504,6 @@ B. 好，决策做完了，订好了架构、优化和数据，最后做一次he
 <ul>
 <li><strong>Scaling Law 在小规模上拟合得好，并不代表它具有良好的外推能力。</strong> 需要真正的 held-out scale 来验证。</li>
 <li><strong>Scaling Law 的外推失败本身也是一种有价值的 signal。</strong> 它可能意味着我们的 Training Recipe 中遗漏了某种 scale-dependent factor。比如这里的token horizon和weight decay。</li>
-<li>一个比较好奇的一点，貌似看起来小规模里搜超参 工业界普遍暴力搜索，</li>
 <li>muP好呀，muP得好好学</li>
 <li>Hyperball好呀，Hyperball也得多用用。
 <p>隔壁<a href="https://microsoft.ai/pdf/Frontier-Pre-training-at-Microsoft-AI.pdf" target="_blank" rel="noopener">MAI-2-Base</a>还在苦苦拟合LR * WD的scaling laws：</p>
