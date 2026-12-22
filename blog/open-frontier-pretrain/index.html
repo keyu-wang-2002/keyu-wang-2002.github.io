@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en" data-lang="en" data-titles='{&quot;en&quot;: &quot;Notes on Learning Open Frontier Pre-training · Keyu Wang&quot;, &quot;zh&quot;: &quot;开放前沿预训练学习随笔 · Keyu Wang&quot;}'>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes on Learning Open Frontier Pre-training · Keyu Wang</title>
+  <meta name="author" content="Keyu Wang">
+  <link rel="canonical" href="https://keyu-wang-2002.github.io/blog/open-frontier-pretrain/">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Notes on Learning Open Frontier Pre-training · Keyu Wang">
+  <meta property="og:url" content="https://keyu-wang-2002.github.io/blog/open-frontier-pretrain/">
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" href="../../assets/pkq.png" type="image/png">
+  <script>(function(){var r=document.documentElement,l=null;try{l=new URL(location.href).searchParams.get('lang')}catch(e){}if(l!=='en'&&l!=='zh'){try{l=localStorage.getItem('blog-lang')}catch(e){}}if(l!=='en'&&l!=='zh'){l=/^zh/i.test(navigator.language||'')?'zh':'en'}r.setAttribute('data-lang',l);r.setAttribute('lang',l==='zh'?'zh-CN':'en');})();</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&display=swap">
+  <link rel="stylesheet" href="../../assets/css/blog.css">
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-2NXEB1M23B"></script>
+  <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-2NXEB1M23B');</script>
+</head>
+<body>
+<header class="topbar" id="top"><div class="topbar-inner"><nav class="crumbs" aria-label="Breadcrumb"><a href="../../">Keyu Wang</a><span class="sep">/</span><a class="crumb-blog" href="../"><span data-l="en">Blog</span><span data-l="zh">博客</span></a></nav><div class="lang-switch" role="group" aria-label="Language"><button type="button" data-set-lang="en" aria-pressed="false">English</button><span class="sep">|</span><button type="button" data-set-lang="zh" aria-pressed="false">中文</button></div></div></header>
+<main class="layout">
+<div class="main-col">
+<article class="post" data-l="en" lang="en">
+<header class="post-header">
+<h1>Notes on Learning Open Frontier Pre-training</h1>
+<div class="post-meta"><span><time datetime="2026-12-22">December 22, 2026</time></span><span class="dot">·</span><span><span>Translated from the Chinese original · <a href="?lang=zh" data-switch="zh">中文</a></span></span></div>
+</header>
+<div class="prose">
+<p>Over the past six months, my collaborators and I have run a modest (very, very modest) thousand-or-so pre-training runs, and I have been reading papers on and off. Most of them follow the same recipe: out of {architecture, optimization, data, infra}, freeze three at some old configuration (old enough that no reviewer will ask "who is Adam?"), and leave the fourth free to hack on whatever is hot right now.</p>
+<p>I often think of a story from my primary-school Chinese textbook, <em>Drawing the Star Fruit</em>: a boy draws a star fruit as a five-pointed star, because that is how it looks from where he sits, and the class laughs at him until the teacher has them look from his seat. In one project the star fruit I see is a star; in the next it is an oval. So what does the star fruit actually look like?</p>
+<figure><a class="zoom" href="img/20261220155337.png"><img src="img/20261220155337.png" alt="Figure 1" width="994" height="516" loading="lazy" decoding="async"></a></figure>
+<p>I am curious how people at the big labs manage to "3D-reconstruct the star fruit". (What we can be sure of is that they have never shrunk down like Ant-Man and gone inside it; otherwise Anthropic would not have publicly called a halt to mechanistic interpretability research recently.)</p>
+<p>Fortunately, in the second half of this year several labs "strategically" released some reflections on model training and parts of their experimental decision-making, which line up with some of the pitfalls documented in issue threads in the Marin community. Add some "strategic" public materials, plus the technical reports from the past year, and you get these notes.</p>
+<nav class="toc-inline" aria-label="Contents"><p class="toc-label">Contents</p>
+<ol>
+<li><a href="#en-s1">Preliminaries</a></li>
+<li><a href="#en-s2">Evaluation, monitoring and infrastructure: compute efficiency, optimization stability and system utilization</a></li>
+<li><a href="#en-s3">Scaling laws, hyperparameter transfer and extrapolation</a></li>
+<li><a href="#en-s4">Miscellany: Chinese models in 2026, beyond pre-training and pre-training, and 2027</a></li>
+<li><a href="#en-s5">Closing</a></li>
+</ol></nav>
+<p>In the spirit of not reinventing the wheel, I am lazily skipping the basics and the overview. If you are starting from zero on LLM training, see <a href="https://cs336.stanford.edu" target="_blank" rel="noopener">CS336</a> (maybe 1–3 months of intensive study gets you there?). If you have some background but not much, see <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#training-compass-why--what--how" target="_blank" rel="noopener">The Smol Training Playbook</a> (official estimated reading time: 2–4 days). Where my notes overlap with other good blogs, I link to them and give a sketch.</p>
+<p>I typed this up by hand on a sleepless night after the clocks went back for winter, so it is fairly stream-of-consciousness. Feed these notes into an open-weight model and the perplexity would probably be pretty high.</p>
+<h2 id="en-s1">1. Preliminaries<a class="anchor" href="#en-s1" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>After its intro, <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#training-compass-why--what--how" target="_blank" rel="noopener">The Smol Training Playbook</a> poses three interesting questions about training:</p>
+<figure><a class="zoom" href="img/20261220194328.png"><img src="img/20261220194328.png" alt="Figure 2" width="1428" height="960" loading="lazy" decoding="async"></a></figure>
+<p>If you are a small shop whose goal is to publish a paper and convince a normal reviewer, it is usually enough to pick a suitable codebase (Megatron-core, TorchTitan, DeepSpeed, OLMo-core, etc.) and train a model of around 1B parameters. For example, many papers use Llama/Qwen architectures at {125M, 350M, 670M, 1.3B}, trained either at 1× Chinchilla (20 tokens per parameter) or on a fixed 20B/50B/100B tokens of general open data (such as FineWeb-Edu or DCLM). Deep-pocketed players like ByteDance Seed usually go up to 7B dense models in their papers (though some big labs prefer MoE for papers), with data typically fixed at 500B tokens, but drawn from their own internal data. (Ah, seen this way, data very likely does affect some of the claims about architecture and optimization.)</p>
+<p>These notes focus on progress in relatively open frontier pre-training. Of course we are not training these ourselves; we are just peeking in. The main focus is Marin, MAI and Beam, three series that are relatively transparent and easy to follow, with reference to public material from HF, AI2, NVIDIA and others, as well as technical reports open-weight models.</p>
+<p><strong>Why train?</strong> (Maybe the better question: why disclose?)</p>
+<ul>
+<li>Marin: Restoring the glory of academia is our (Stanford's) bounden duty! <a href="https://marin.community/blog/2026/06/29/open-development-of-frontier-ai/" target="_blank" rel="noopener">Open Development of Frontier AI</a></li>
+<li>MAI: Following big brother Microsoft alongside OpenAI, and we're no freeloaders! (I made this one up. But honestly, after reading about MAI-Base-1 and MAI-Base-2, I feel the infra and ablations may not have been fully worked through; there is a clear gap from what I think of as open frontier.)</li>
+<li>Beam: Following big brother NVIDIA, please take care of us! (Again, just my guess.)</li>
+<li>GLM, Kimi, MiniMax: If we don't ship a new version, do we just leave? (You don't want to be written off either, do you? jk)</li>
+</ul>
+<p><strong>What to train?</strong><br>
+(Something that is both open and frontier, even though the two are somewhat at odds in the current climate.)<br>
+A frontier MoE model: 500B+ total parameters, 20B+ active parameters, 10T+ tokens of data, with its own data pipeline and infra.</p>
+<p><strong>How to train?</strong><br>
+That is what the rest of these notes are about.</p>
+<hr>
+<p>One note before moving on: technically, we separate pre-training from mid-training.</p>
+<ul>
+<li>On the optimization side, mid-training usually corresponds to the annealing phase after pre-training.</li>
+<li>On the data side, pre-training is generally broad, general knowledge, while mid-training adds high-quality data, such as more carefully curated coding and math.</li>
+<li>On the context side, length extension is often done during mid-training.</li>
+</ul>
+<figure><a class="zoom" href="img/20261220210025.png"><img src="img/20261220210025.png" alt="Figure 3" width="1600" height="508" loading="lazy" decoding="async"></a></figure>
+<p>However, when technical reports say "pre-trained model", "Base Model" or "Base Model Evaluation", they usually mean the checkpoint after mid-training.</p>
+<p>So when we say "evaluating a pre-trained model", it can be ambiguous:</p>
+<p>A. We are in the early ablation and decision phase. What Q:K head ratio for GQA? What fraction of experts to activate in the MoE? Is Muon really better than AdamW? All of these need evaluation to make a decision.</p>
+<p>B. Fine, the decisions are made: architecture, optimization and data are fixed, and we do one final hero run to get a base model checkpoint. How do we know (and convince everyone) that this base model is better than the existing open base models? We need a fancy leaderboard in the technical report. That is evaluation too.</p>
+<p><strong>A</strong> refers to evaluation during pre-training; <strong>B</strong> generally refers to evaluating the base model after mid-training.<br>
+"Evaluation and monitoring" in Section 2 below refers specifically to A, which is the focus here.</p>
+<p><strong>B</strong> is not the focus of these notes, but it is still quite important (even just for writing academic papers). Here is a brief sketch with some references:</p>
+<ol>
+<li>Held-out BPB across models
+<ul>
+<li>Put simply, this is the CE loss. But loss depends on vocabulary size, and different models use different tokenizers, so loss or perplexity cannot be compared directly. You need to normalize it, which gives Bits-per-Byte loss, a.k.a. BPB. (Ask ChatGPT for the formula; the gist is that you divide the loss by a number to normalize it.)</li>
+<li>Frontier labs generally measure BPB not only on web data but also on (private) domain data, such as code, STEM and math.</li>
+<li>References: blogs and reports from frontier labs that focus on pre-training generally report this metric. For a more detailed write-up, see <a href="https://microsoft.ai/pdf/mai-thinking-1.pdf" target="_blank" rel="noopener">MAI-Thinking-1</a>.</li>
+</ul></li>
+<li>Downstream tasks
+<ul>
+<li>Multiple choice: the familiar MMLU, HellaSwag, BoolQ, ARC and so on. There are actually two ways to score multiple choice. The one widely used in academic papers computes P({A, B, C, D} | question + option texts), takes the argmax, and averages accuracy. The other computes Norm(P(option text | question)) for each of A–D, takes the argmax, and computes accuracy. The first is quite noisy at small scale or early in training. It is hard to say cleanly which metric is better in which setting, though; a simple, brute-force approach is to compute both and report whichever accuracy is higher.</li>
+<li>Generative tasks: e.g. GSM8K and MATH, or feeding in the question and option texts of a multiple-choice task like MMLU, then matching outputs to compute pass@1, F1 and so on. These are noisy, and the ability only emerges past a certain compute scale. They also generally need some template-specific data added during mid-training.</li>
+<li>References: AI2 has published a lot of solid metrics and analysis here; see <a href="https://arxiv.org/pdf/2501.00656" target="_blank" rel="noopener">OLMo 2</a>, <a href="https://arxiv.org/pdf/2512.13961" target="_blank" rel="noopener">OLMo 3</a>, <a href="https://github.com/allenai/olmes" target="_blank" rel="noopener">OLMES</a> and <a href="https://github.com/allenai/OLMo-Eval/" target="_blank" rel="noopener">OLMo Eval</a>. <a href="https://github.com/EleutherAI/lm-evaluation-harness" target="_blank" rel="noopener">lm-eval-harness</a> also configures different metrics for the same task, if you are willing to spend the time digging through it.</li>
+</ul>
+<figure><a class="zoom" href="img/20261221152750.png"><img src="img/20261221152750.png" alt="Figure 4" width="1944" height="700" loading="lazy" decoding="async"></a></figure></li>
+</ol>
+<h2 id="en-s2">2. Evaluation, monitoring and infrastructure: compute efficiency, optimization stability and system utilization<a class="anchor" href="#en-s2" aria-hidden="true" tabindex="-1">#</a></h2>
+<h3 id="en-s2-1">Compute efficiency<a class="anchor" href="#en-s2-1" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>The first question of scale: can the way we judge a model's performance predict its performance at a larger scale?</p>
+<p>In academia, pre-trained models are usually evaluated by fixing some settings and comparing the cross-entropy loss of different methods on held-out pre-training data. In the context of industrial scaling, though, this metric is outdated. Every open frontier pre-trained model I have seen uses compute efficiency for architecture and algorithm ablations. Compute efficiency is the factor by which a new method reduces the training compute needed to reach the same loss as the baseline, i.e. C' / C_base in the figure below. For example, 1.25× means better (20% fewer FLOPs), and 0.80× means worse (25% more FLOPs).</p>
+<figure><a class="zoom" href="img/20261221161651.png"><img src="img/20261221161651.png" alt="Figure 5" width="1091" height="720" loading="lazy" decoding="async"></a></figure>
+<p>The speedup in compute efficiency also comes in two kinds: the theoretical gain (FLOPs) and the actual gain (GPU hours). For example, below is the compute-efficiency gain from switching dense to MoE in Marin's blog post <a href="https://marin.community/blog/2026/06/03/pretraining-speedup/" target="_blank" rel="noopener">Improving our LLM Pretraining Efficiency</a>; the 3.6× in parentheses is the actual compute efficiency.</p>
+<figure><a class="zoom" href="img/20261221162102.png"><img src="img/20261221162102.png" alt="Figure 6" width="1672" height="1284" loading="lazy" decoding="async"></a></figure>
+<p>Note that an improvement in theoretical compute efficiency does not imply a corresponding improvement in actual compute efficiency. Below is an example from Section 2.2.3 of <a href="https://microsoft.ai/pdf/mai-thinking-1.pdf" target="_blank" rel="noopener">MAI-Thinking-1</a> (in MAI's terminology, EG stands for Efficiency Gain, i.e. what we call compute efficiency here).</p>
+<figure><a class="zoom" href="img/20261221163030.png"><img src="img/20261221163030.png" alt="Figure 7" width="1908" height="656" loading="lazy" decoding="async"></a></figure>
+<p>When making ablation decisions, whether theoretical or actual compute efficiency matters more depends on both infra and data. If infra will later be optimized for the architecture, or if data efficiency matters more, theoretical compute efficiency is more important. If infra is already fixed and compute is not that plentiful, actual compute efficiency deserves the most weight.</p>
+<p>Why is compute efficiency more valuable than CE loss? Here are the reasons I have collected:</p>
+<ul>
+<li><strong>Loss improvements at different scales are not directly comparable</strong>: as compute grows, the scaling-law curve flattens. So the same loss reduction can represent completely different value at different scales. For example, this case:
+<figure><a class="zoom" href="img/20261221163826.png"><img src="img/20261221163826.png" alt="Figure 8" width="1692" height="386" loading="lazy" decoding="async"></a></figure>
+<p>Looking only at loss, the new method's gain seems to shrink; in terms of compute efficiency, the gain actually grows. This is because in the flatter region of the scaling curve, even a tiny loss improvement can correspond to a large difference in compute. So absolute loss improvement is not a scale-normalized metric.</p></li>
+<li><strong>Deciding whether a method is worth scaling</strong>: take the case in the figure below. Method C may perform best on small models, but Method A may be the one most worth investing large-scale training resources in. This kind of trend is exactly what industry cares about, because there is no way to validate every architecture modification at frontier scale.
+<figure><a class="zoom" href="img/20261221164410.png"><img src="img/20261221164410.png" alt="Figure 9" width="1306" height="914" loading="lazy" decoding="async"></a></figure>
+<p>Another real example, from Section 2.2.3 of <a href="https://microsoft.ai/pdf/mai-thinking-1.pdf" target="_blank" rel="noopener">MAI-Thinking-1</a>:</p>
+<figure><a class="zoom" href="img/20261221164626.png"><img src="img/20261221164626.png" alt="Figure 10" width="1850" height="1188" loading="lazy" decoding="async"></a></figure></li>
+<li><strong>A single yardstick for different kinds of improvement</strong>: compute efficiency maps gains from different research directions onto the same metric, so you can compare how much improvements in architecture, optimization, data and so on contribute to pre-training. For example, this case:
+<figure><a class="zoom" href="img/20261221164818.png"><img src="img/20261221164818.png" alt="Figure 11" width="1680" height="468" loading="lazy" decoding="async"></a></figure>
+<p>I also recommend reading Marin's <a href="https://marin.community/blog/2026/06/03/pretraining-speedup/" target="_blank" rel="noopener">Improving our LLM Pretraining Efficiency</a> to get a feel for this improvement process.</p></li>
+</ul>
+<p>Also, <a href="https://goombalab.github.io/blog/2026/compute-efficiency/" target="_blank" rel="noopener">Compute Efficiency</a> is a recent, very good blog post on why compute efficiency is better than cross-entropy. Here is its call for academia to report compute efficiency too:</p>
+<figure><a class="zoom" href="img/20261221165534.png"><img src="img/20261221165534.png" alt="Figure 12" width="1666" height="1374" loading="lazy" decoding="async"></a></figure>
+<p><a href="https://arxiv.org/pdf/2603.15031" target="_blank" rel="noopener">Attention Residual</a>, for example, does this:</p>
+<figure><a class="zoom" href="img/20261221170016.png"><img src="img/20261221170016.png" alt="Figure 13" width="1712" height="1354" loading="lazy" decoding="async"></a></figure>
+<p>That said, a methods paper can hardly run enough points to fit scaling-law curves. How to report compute efficiency effectively and efficiently with limited resources is probably something I will need to think about next.</p>
+<hr>
+<h3 id="en-s2-2">Optimization stability<a class="anchor" href="#en-s2-2" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Another problem of scale is optimization stability.</p>
+<p>Small-scale experiments often fail to expose the optimization instabilities of large-scale training, which show up most visibly as frequent loss spikes and unstable grad norms.<br>
+Of course we want to get the early decisions right and end up with a relatively smooth loss curve and stable gradients. But if you really do hit spikes in large-scale training, all you can do is deal with them as they come:</p>
+<ul>
+<li>Case 1: While scaling up Muon, <a href="https://www.kimi.com/en/blog/kimi-k2?_hsmi=430580254&amp;utm_source=chatgpt.com" target="_blank" rel="noopener">Kimi K2</a> ran into attention logit explosion, which occurs more readily with Muon than with AdamW. Existing logit soft-capping and QK-Norm did not solve the problem well enough for them. So at every training step, Kimi takes the maximum attention logit of each attention head in each layer and uses it to rescale the corresponding Q and K projection weights. This is the well-known QK-Clip.
+<figure><a class="zoom" href="img/20261221180504.png"><img src="img/20261221180504.png" alt="Figure 14" width="1600" height="634" loading="lazy" decoding="async"></a></figure></li>
+<li>Case 2: <a href="https://marin.community/blog/2025/10/28/marin-32b-retro/" target="_blank" rel="noopener">Marin 32B</a>, trained with a Llama architecture, hit spikes halfway through.
+<figure><a class="zoom" href="img/20261221180913.png"><img src="img/20261221180913.png" alt="Figure 15" width="1604" height="1052" loading="lazy" decoding="async"></a></figure>
+<p>After trying several fixes without success, they switched mid-run to Qwen's QK-Norm, which solved the problem.</p>
+<figure><a class="zoom" href="img/20261221181003.png"><img src="img/20261221181003.png" alt="Figure 16" width="1796" height="1552" loading="lazy" decoding="async"></a></figure></li>
+<li>Case 3: Besides architecture and optimization, spikes can also come from data. <a href="https://marin.community/blog/2025/10/28/marin-32b-retro/" target="_blank" rel="noopener">Marin 32B</a> and <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#mystery-3the-noisy-loss" target="_blank" rel="noopener">The Smol Training Playbook: The Training Marathon</a> found improper shuffling, and <a href="https://microsoft.ai/news/frontier-pre-training-at-microsoft-ai/?utm_source=chatgpt.com" target="_blank" rel="noopener">MAI-2-Base</a> found a license header that had been truncated mid-sentence. All of these caused loss spikes and were resolved through data debugging.
+<figure><a class="zoom" href="img/20261221182102.png"><img src="img/20261221182102.png" alt="Figure 17" width="2436" height="1478" loading="lazy" decoding="async"></a></figure></li>
+</ul>
+<p>From these cases, we can see how the reports and public retrospectives trace optimization instabilities back to their source once they show up at scale. What I am more curious about, though, is how to head them off during the early decisions. In <a href="https://microsoft.ai/news/frontier-pre-training-at-microsoft-ai/?utm_source=chatgpt.com" target="_blank" rel="noopener">MAI-2-Base</a> I came across this sentence:<br>
+"Training loss for MAI Base 1 and MAI Base 2. MAI Base 2's training was smooth over the full training horizon. We credit that to our focus on careful scaling ladders and incremental refinement of our training recipe."</p>
+<figure><a class="zoom" href="img/20261221183412.png"><img src="img/20261221183412.png" alt="Figure 18" width="2122" height="1104" loading="lazy" decoding="async"></a></figure>
+<p>I believe these frontier models did a great deal of related work and research early on, but unfortunately I can hardly find specific, detailed disclosures in public reports. (The earlier <a href="https://arxiv.org/pdf/2501.00656" target="_blank" rel="noopener">OLMo 2</a> does include some analysis; Marin is fully open, but it is hard to disentangle which of its decisions were driven by compute efficiency.) Mostly, they only say which metrics they were monitoring once something has gone wrong, or pick one or two metrics to show (like this one from Beam below).</p>
+<figure><a class="zoom" href="img/20261221190600.png"><img src="img/20261221190600.png" alt="Figure 19" width="1848" height="1072" loading="lazy" decoding="async"></a></figure>
+<p>So, a small digression: here are some tricks I have picked up from the (extremely limited) academic papers I have read!</p>
+<ol>
+<li><strong>The more probing, the better</strong>: look for precursors of instability at small scale. A loss spike is often a lagging signal; we would rather find metrics that already look abnormal before training blows up. For example: whether each layer's residual-stream norm and gradient norm stay stable as depth increases, whether the maximum attention logit grows with model size and training length, whether expert load imbalance worsens with the number of experts and model size, and so on. See <a href="https://forge.coreweave.com/wandb/marin-community/marin_moe/reports/535B-A23B-18T-Token-Hero-Run-Scaling-Ladder--VmlldzoxNzc2MDM5Ng" target="_blank" rel="noopener">Marin W&amp;B</a>.</li>
+<li><strong>Stress-test proactively</strong>: for example, normalization-free pre-training in <a href="https://arxiv.org/pdf/2605.12492" target="_blank" rel="noopener">Pion</a>, and the depth tests and large-learning-rate stress tests in <a href="https://arxiv.org/pdf/2601.19895" target="_blank" rel="noopener">KEEL</a>.</li>
+</ol>
+<hr>
+<h3 id="en-s2-3">System utilization<a class="anchor" href="#en-s2-3" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Gains in theoretical compute efficiency do not necessarily translate proportionally into gains in actual compute efficiency. On the other hand, at the scale of thousands of GPUs running for months, losing even a few percentage points of system utilization means wasting a considerable amount of compute. The usual metrics to watch are:</p>
+<ul>
+<li><strong>Throughput (tokens/s/GPU):</strong> the number of tokens each GPU processes per unit time.</li>
+<li><strong>MFU (Model FLOPs Utilization):</strong> the model's useful compute as a fraction of the hardware's theoretical peak.</li>
+<li><strong>Goodput:</strong> the rate of actual, useful training progress after accounting for overheads such as hardware failures, checkpointing, restarts and rollbacks.</li>
+</ul>
+<p>Besides the absolute values of these metrics, you also need to watch their stability over the entire training run. As with optimization stability, many system-level problems only appear after scaling up.</p>
+<p>Take two interesting cases from <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook?utm_source=chatgpt.com#mystery-1the-vanishing-throughput" target="_blank" rel="noopener">The Smol Training Playbook</a>:</p>
+<ul>
+<li><strong>Case 1:</strong> The full training dataset exceeded the cache capacity of the shared storage, causing frequent remote data reads. The problem was located by correlating throughput drops with disk read latency spikes, and finally solved by moving the data to local NVMe storage.</li>
+<li><strong>Case 2:</strong> A longer training horizon made the dataloader build an excessively large data index, causing shared-memory overhead. The problem was reproduced and solved on a single node by changing the training-steps configuration.</li>
+</ul>
+<p>What makes these two cases interesting is that system-level scaling is not just about scaling model size and GPU count; it also includes scaling dataset size and training horizon. So beyond routine profiling and runtime monitoring, it is worth stress-testing along these different scaling dimensions before the hero run. And such tests do not necessarily need much compute; Case 2 above, for instance, can be reproduced on a single node.</p>
+<p>I have not fully figured out infra, so I am skipping the details!</p>
+<hr>
+<h3 id="en-s2-4">Other<a class="anchor" href="#en-s2-4" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>From <a href="https://forge.coreweave.com/wandb/marin-community/marin_moe/reports/535B-A23B-18T-Token-Hero-Run-Scaling-Ladder--VmlldzoxNzc2MDM5Ng" target="_blank" rel="noopener">Marin W&amp;B</a> we can see there is much more you can monitor during training, such as the eval loss on C4, Dolma, Wikipedia, Reddit, code and academic text shown below, as well as accuracy on downstream tasks.</p>
+<figure><a class="zoom" href="img/20261221193536.png"><img src="img/20261221193536.png" alt="Figure 20" width="1600" height="543" loading="lazy" decoding="async"></a></figure>
+<p>But I figure that if the training loss decreases fairly smoothly and optimization stability and system utilization are both stable, then capabilities on these cross-domain tasks will probably improve steadily too!</p>
+<p>If you get results that go the opposite way or beyond what you expected, check your data mix and data pipeline! See <a href="https://github.com/marin-community/marin/issues/820?utm_source=chatgpt.com" target="_blank" rel="noopener">Marin GitHub Issue #820</a>.</p>
+<figure><a class="zoom" href="img/20261221194238.png"><img src="img/20261221194238.png" alt="Figure 21" width="1756" height="1398" loading="lazy" decoding="async"></a></figure>
+<h2 id="en-s3">3. Scaling laws and extrapolation<a class="anchor" href="#en-s3" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Pre-training ablation decisions cover architecture, data mixture, batch size, learning rate, momentum, parameter initialization and more, and even big labs cannot validate each of these choices one by one at frontier scale. Frontier pre-training generally takes scaling laws as its guiding principle and uses small-scale experiments to guide large-scale training.</p>
+<p>Marin Delphi's blog post <a href="https://marin.community/blog/2026/05/11/delphi/" target="_blank" rel="noopener">Scaling Laws That Extrapolate 300× Past the Fit</a> is such a good introduction to this topic that I will not parrot it here. Here is a sketch of the core ideas:</p>
+<ol>
+<li><strong>Scaling recipe, scaling suite and scaling law</strong>:
+<ul>
+<li><strong>Scaling recipe</strong>: given a compute budget, how to set the training configuration: the model's architecture, parameter count, amount of data, batch size, learning rate and so on.</li>
+<li><strong>Scaling suite</strong>: a series of models trained at different compute scales following the same scaling recipe.</li>
+<li><strong>Scaling law</strong>: the empirical relationship between compute and model performance fitted from those experimental results.</li>
+</ul></li>
+<li><strong>Hyperparameter transfer: how do you get a good scaling recipe?</strong>
+<ul>
+<li>Delphi's basic experimental workflow is:
+<ol>
+<li>Thoroughly search hyperparameters on a small reference model.</li>
+<li>Establish rules for how hyperparameters change with model size and training length.</li>
+<li>Run IsoFLOP sweeps at multiple compute budgets, i.e. fix FLOPs and vary parameter count and number of training tokens.</li>
+<li>Take the compute-optimal point at each budget and fit the scaling law.</li>
+<li>Train a model at a larger compute scale to validate the extrapolation.</li>
+</ol></li>
+<li>Sounds sensible, but Delphi's first attempt crashed.
+<figure><a class="zoom" href="img/20261221215007.png"><img src="img/20261221215007.png" alt="Figure 22" width="942" height="772" loading="lazy" decoding="async"></a></figure></li>
+<li>Delphi concluded that the main problem was that the original hyperparameter-transfer rules did not adequately account for changes in training horizon. They then made two key changes:
+<ul>
+<li>Learning-rate scaling needs to account not only for model width and batch size, but also for training horizon. See <a href="https://arxiv.org/pdf/2512.22382" target="_blank" rel="noopener">Complete(d)P</a>.</li>
+<li>Use AdamH to reduce the complexity of hyperparameter transfer (ofc they later switched to MuonH). By constraining the Frobenius norm of the projection weights, AdamH removes the need to tune weight decay for those weights, and it also transfers learning rates across widths better.
+<figure><a class="zoom" href="img/20261221215328.png"><img src="img/20261221215328.png" alt="Figure 23" width="1644" height="1174" loading="lazy" decoding="async"></a></figure></li>
+</ul></li>
+<li>And the extrapolation was a big success!
+<figure><a class="zoom" href="img/20261221224123.png"><img src="img/20261221224123.png" alt="Figure 24" width="1716" height="1124" loading="lazy" decoding="async"></a></figure></li>
+</ul></li>
+<li><strong>With a scaling recipe, a scaling suite and scaling laws in hand</strong>, you can:
+<ol>
+<li>Use them as a baseline to guide ablation decisions via compute efficiency.</li>
+<li>Use them to guide hyperparameter choices for frontier training.</li>
+<li>Use them to predict the outcome of frontier training.</li>
+</ol></li>
+</ol>
+<p>Some personal takeaways:</p>
+<ul>
+<li><strong>A scaling law that fits well at small scale does not necessarily extrapolate well.</strong> You need a genuinely held-out scale to validate it.</li>
+<li><strong>A scaling law that fails to extrapolate is itself a valuable signal.</strong> It may mean the training recipe is missing some scale-dependent factor, such as the token horizon and weight decay here.</li>
+<li>muP is great; I really need to learn muP properly.</li>
+<li>Hyperball is great too; I should learn it as well.
+<p>Meanwhile, next door, <a href="https://microsoft.ai/pdf/Frontier-Pre-training-at-Microsoft-AI.pdf" target="_blank" rel="noopener">MAI-2-Base</a> is still painstakingly fitting scaling laws for LR × WD:</p>
+<figure><a class="zoom" href="img/20261221223030.png"><img src="img/20261221223030.png" alt="Figure 25" width="1682" height="1492" loading="lazy" decoding="async"></a></figure></li>
+<li>Some core-ML tools are great too. I will never disrespect the great Bayes again.
+<figure><a class="zoom" href="img/20261221215554.png"><img src="img/20261221215554.png" alt="Figure 26" width="1724" height="1518" loading="lazy" decoding="async"></a></figure></li>
+</ul>
+<h2 id="en-s4">4. Miscellany: Chinese models in 2026, beyond pre-training and pre-training, and 2027<a class="anchor" href="#en-s4" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>There is a good survey here: <a href="https://mars-tin.github.io/blogs/posts/open_recipes_pretraining.html?utm_source=chatgpt.com#ch13" target="_blank" rel="noopener">Reading Open-Weight Recipes: Pretraining</a></p>
+<p>Although the notes above focus mainly on open frontier pre-training outside China, some of the innovations from Chinese models in 2026 have been genuinely insightful and exciting! It is the end of the year, and these notes are nearly done, so here is a quick look back.<br>
+Links referenced below: <a href="https://www.deepseek.com/en/transparency/?utm_source=chatgpt.com" target="_blank" rel="noopener">DeepSeek-V4</a> | <a href="https://arxiv.org/abs/2609.19969?utm_source=chatgpt.com" target="_blank" rel="noopener">DeepSeek-V4.1-Flash</a> | <a href="https://arxiv.org/abs/2607.24653?utm_source=chatgpt.com" target="_blank" rel="noopener">Kimi K3</a> | <a href="https://arxiv.org/abs/2608.30320?utm_source=chatgpt.com" target="_blank" rel="noopener">Qwen3.8-Flash-Next</a> | <a href="https://arxiv.org/abs/2602.10604?utm_source=chatgpt.com" target="_blank" rel="noopener">Step 3.5 Flash</a></p>
+<h3 id="en-s4-1">Architecture<a class="anchor" href="#en-s4-1" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>a. Innovations in residual connections:<br>
+DeepSeek-V4's mHC, Kimi K3's AttnRes, Qwen3.8-Flash-Next's Gated Residual...<br>
+I was lucky enough to follow these innovations and did a lot of work around residual connections: <a href="https://arxiv.org/pdf/2609.32534" target="_blank" rel="noopener">DepthBench</a>.</p>
+<figure><a class="zoom" href="img/20261221234544.png"><img src="img/20261221234544.png" alt="Figure 27" width="2350" height="1012" loading="lazy" decoding="async"></a></figure>
+<p>b. A new dimension of sparsity<br>
+DeepSeek-V4.1-Flash's Engram and Qwen3.8-Flash-Next's n-gram embedding.<br>
+The parameter count in scaling laws may need to be broken down further... Ah, I am really curious about this little thing; I should play around with it properly later.</p>
+<p>c. Hybrid attention<br>
+DeepSeek-V4's CSA+HCA, Kimi K3's KDA+MLA, GLM-5.3-Flash's Linear + Global Attention...<br>
+I don't know this direction well yet, so I won't say much. Compared with Chinese models, Western models have fewer fancy tricks here; many just mix in SWA. The results hold up, but their infra is not squeezed as tightly as the Chinese models'.</p>
+<p>d. Decoupling compute depth between prefill and decode<br>
+DeepSeek-V4.1-Flash's causal encoder-decoder. Like hybrid attention, I haven't fully figured it out yet...</p>
+<h3 id="en-s4-2">Optimization<a class="anchor" href="#en-s4-2" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>a. Head-wise Muon<br>
+GLM's Muon Split, Kimi K3's per-head Muon, DeepSeek-V4.1-Flash's Head-wise Muon, and Polar Express in Step 3.5 Flash and Qwen3.8-Flash-Next.<br>
+In my mind Muon is beautiful, but not entirely beautiful. Let's wait and see.</p>
+<p>b. WSD vs. cosine decay<br>
+Kimi K3 went back from WSD to cosine decay. Again, let's wait and see.<br>
+Hardly anyone uses cosine decay when sweeping scaling laws, right? (scratches head)</p>
+<figure><a class="zoom" href="img/20261222000932.png"><img src="img/20261222000932.png" alt="Figure 28" width="2396" height="516" loading="lazy" decoding="async"></a></figure>
+<h3 id="en-s4-3">Data<a class="anchor" href="#en-s4-3" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>No idea.</p>
+<h3 id="en-s4-4">Infra<a class="anchor" href="#en-s4-4" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Can't wrap my head around it. After the Christmas break, I absolutely have to get a colleague to explain MiniMax M4 to me.</p>
+<hr>
+<p>Some views and blog posts I have come across recently:</p>
+<p><strong>Efficiency</strong> and pre-training:</p>
+<ul>
+<li>Old news by now: almost every model in industry is overtrained relative to the optimal (model size, data) ratio, because the cost is not just pre-training but also the trade-offs with post-training and inference.</li>
+<li><a href="https://sadhikamalladi.github.io/blog/2026/12/16/end-to-end-scaling/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>How to Fit End-to-End Scaling Laws</strong></a>: pre-training optimal is not the same as end-to-end optimal.</li>
+</ul>
+<p><strong>Safety</strong> and pre-training: I really need to study safety properly. In 2027 I will no longer disrespect the great Safety.<br>
+<a href="https://alignment.anthropic.com/2026/pretraining-misalignment/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Pretraining data can play a large role in misalignment</strong></a></p>
+<ul>
+<li>Traditional data curation mainly focuses on data quality, diversity, deduplication and downstream capabilities, but alignment itself can also be an optimization objective for pre-training data selection.</li>
+</ul>
+<p><a href="https://openai.com/safety-alignment/cot-monitorability-model-lifecycle/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>What affects chain-of-thought monitorability across the model lifecycle?</strong></a></p>
+<ul>
+<li>Lower base-model perplexity can improve a model's ability to reason without explicit CoT, and architecture changes can also affect this ability. As models get stronger, monitoring model behavior through CoT alone may become increasingly difficult.</li>
+<li>Surprisingly, this is also a new post from just last month. It feels worth rereading every month.</li>
+</ul>
+<p><a href="https://www.anthropic.com/news/expanding-safeguards-ai-research?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Expanding our safeguards on AI research</strong></a></p>
+<ul>
+<li>... I don't know how to describe my feelings in English. If you can read Chinese, refer to the Chinese version of this note</li>
+</ul>
+<p><strong>Frontier AI pacing</strong> and pre-training:<br>
+<a href="https://openai.com/index/perplexity-and-intelligence/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Perplexity and Intelligence</strong></a> vs. <a href="https://www.anthropic.com/research/measuring-capabilities-pacing-frontier?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Measuring model capabilities for pacing the frontier</strong></a></p>
+<ul>
+<li>A long-distance exchange that blew up a while ago.</li>
+</ul>
+<figure><a class="zoom" href="img/20261221230457.png"><img src="img/20261221230457.png" alt="Figure 29" width="1600" height="757" loading="lazy" decoding="async"></a></figure>
+<p><strong>RSI</strong> and pre-training:</p>
+<ul>
+<li>How far along are Anthropic and OpenAI by now? Any insiders out there?</li>
+</ul>
+<hr>
+<p>Over lunch with colleagues in the middle of the year, this paper came up several times:<br>
+<a href="https://arxiv.org/pdf/2604.21691" target="_blank" rel="noopener">There Will Be a Scientific Theory of Deep Learning</a></p>
+<p>At the end of the year I came across <a href="https://arxiv.org/pdf/2611.35517" target="_blank" rel="noopener">Universal scaling law</a>, and it brought that conversation back to mind.</p>
+<p>Will pre-training ever have its Newtonian-mechanics moment?</p>
+<h2 id="en-s5">5. Closing<a class="anchor" href="#en-s5" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>As I write this, it is already the end of 2026, and my understanding of the grand edifice of large models is still that of an outsider who has only dipped a toe in.<br>
+I have only just set foot on the stone steps of the open frontier, while the closed frontier is still far above the clouds. The road goes on without end.<br>
+Let me close with a poem that stuck with me from the front page of my high-school physics textbook:</p>
+<blockquote>
+<p>A traveler, after visiting West Lake in Hangzhou, once wrote a bit of doggerel:</p>
+<p><em>Years ago I saw a painting of this lake,</em><br>
+<em>And doubted such a lake could be on earth.</em><br>
+<em>Today I chanced to pass across its waters —</em><br>
+<em>The painter's brush fell short of what it's worth.</em></p>
+<p>If, after reading the pages above, you still half-doubt how vast and profound physics is and how far its influence reaches, that's all right. Just keep studying for now; perhaps one day you will tap this textbook and say, "The editors' pen fell short."</p>
+</blockquote>
+<p>I'd better just keep learning too. Maybe when I reread these notes this time next year, I'll be able to smile and say, "The author's pen fell short."</p>
+<hr>
+<p>Just kidding: the above is not really the ending, just me putting on an air of modesty and depth.<br>
+This is the real ending:</p>
+<figure><a class="zoom" href="img/20261222152027.png"><img src="img/20261222152027.png" alt="Figure 30" width="1162" height="516" loading="lazy" decoding="async"></a></figure>
+<p>We need a beautiful midsummer, and I will go read prose and poetry.<br>
+Of course, what I'd really rather do is eat, drink and sleep as much as I like.</p>
+</div>
+<footer class="post-footer">
+<span><a href="../">← All posts</a> · <a href="../../">Homepage</a></span>
+<a href="#top">↑ Back to top</a>
+</footer>
+</article>
+<article class="post" data-l="zh" lang="zh-CN">
+<header class="post-header">
+<h1>开放前沿预训练学习随笔</h1>
+<div class="post-meta"><span><time datetime="2026-12-22">2026 年 12 月 22 日</time></span></div>
+</header>
+<div class="prose">
+<p>最近半年和合作者们小小小小做了上千次预训练，以及断断续续刷些paper,  大多套路无非在{架构，优化，数据，infra} 中固定三个在一个老版本的配置上（老到足够不会让审稿人问出who is adam的问题），留出一个在近期热点上魔改。</p>
+<p>我常常会想起小学语文的一篇课文《画杨桃》：我在这个工作中看到的杨桃是五角星的，在下一个工作中看到的杨桃是椭圆形的，杨桃到底是什么样呢？</p>
+<figure><a class="zoom" href="img/20261220155337.png"><img src="img/20261220155337.png" alt="图 1" width="994" height="516" loading="lazy" decoding="async"></a></figure>
+<p>好奇big lab的人是如何“3D重建杨桃”的（可以确定的是他们也不曾像蚁人一样到达杨桃内部，否则最近A/也不会公开叫停机制可解释性的研究）。</p>
+<p>所幸今年下半年各家又“策略性”公开了一些模型训练的反思和部分实验决策过程，可以印证Marin社区里issue thread中的一些踩坑过程，再配合Huggingface、AI2、NVIDIA的一些“战略性”公开资料以及最近一年的技术报告。于是便有了这个随笔。</p>
+<nav class="toc-inline" aria-label="目录"><p class="toc-label">目录</p>
+<ol>
+<li><a href="#zh-s1">前置</a></li>
+<li><a href="#zh-s2">评估，监控，和基础设施：计算效率, 优化稳定性, 和系统利用率</a></li>
+<li><a href="#zh-s3">缩放定律，超参迁移，和外推</a></li>
+<li><a href="#zh-s4">杂记：国模2026，预训练之外与预训练，和2027</a></li>
+<li><a href="#zh-s5">结尾</a></li>
+</ol></nav>
+<p>本着不造轮子的原则，就偷个懒跳过背景知识了。大模型训练0基础想学习可以看<a href="https://cs336.stanford.edu" target="_blank" rel="noopener">cs336</a>（或许1-3个月紧凑的学习能大概学明白？），有一点基础但不多可以看<a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#training-compass-why--what--how" target="_blank" rel="noopener">The Smol Training Playbook</a>(官方建议阅读时间2-4天)。写的内容和其他好的blog有重合也会给link和sketch。</p>
+<p>冬令时某个失眠的晚上手敲的，比较意识流。<br>
+大概把这篇笔记扔进开放权重的模型里，Perplexity会很高吧。</p>
+<h2 id="zh-s1">1. 前置<a class="anchor" href="#zh-s1" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#training-compass-why--what--how" target="_blank" rel="noopener">The Smol Training Playbook</a>在intro之后写了一个有意思的训练三问：</p>
+<figure><a class="zoom" href="img/20261220194328.png"><img src="img/20261220194328.png" alt="图 2" width="1428" height="960" loading="lazy" decoding="async"></a></figure>
+<p>从小作坊发paper的动机来说，说服正常的审稿人，一般挑个合适的代码库 (Megatron-core, TorchTitan, Deepspeed, OLMo-core, etc.)，训个1B左右的模型 即可。比如很多论文选择{125M, 350M, 670M, 1.3B}的llama/qwen 架构，在1x <a href="https://arxiv.org/pdf/2203.15556" target="_blank" rel="noopener">Chinchilla</a>数据量 (20 tokens-per-parameter) 或者直接固定20B/50B/100B的通用开放数据(如Fineweb-Edu, DCLM)上训练。Bytedance Seed这种大户人家发论文一般到7B的dense模型（当然也有些大厂发paper倾向于用MoE），数据量一般固定在500B，但是会用他们自己的内部数据（啊，这么看来数据确实很可能会影响一些架构和优化的claim）。</p>
+<p>这篇笔记主要关注相对开放的前沿预训练进展，当然不是我们自己训，只是窥一窥。 重点关注Marin, MAI, Beam这几个相对透明且易懂的系列，以及参考一些公开资料、讨论和技术报告。</p>
+<p><strong>Why Train？</strong> (maybe better question: Why Disclose?)</p>
+<ul>
+<li>Marin: 重振学术荣光，吾辈 (斯坦福) 义不容辞！ <a href="https://marin.community/blog/2026/06/29/open-development-of-frontier-ai/" target="_blank" rel="noopener">Open Development of Frontier AI</a></li>
+<li>MAI:  和OpenAI同跟微软大哥走，我们不是饭桶！（这个是我脑补的，但说实话看了MAI-Base-1和MAI-Base-2，感觉有点infra和消融可能没完全做透, 距离我心中open frontier差距明显）</li>
+<li>Beam: 跟英伟达大哥走，求包养！（当然这个也是我猜的）</li>
+<li>GLM、Kimi、MiniMax: 不发新版本我们走？（你也不想被叫区吧？bushi）</li>
+</ul>
+<p><strong>What to Train?</strong><br>
+（既能体现open又能体现frontier，虽然这两者在目前的语境下有些矛盾）<br>
+前沿MoE模型, 总参数量500B+、激活参数20B+，数据量10T+, 有自己的数据管线和infra</p>
+<p><strong>How to Train?</strong><br>
+这就是接下来的内容了。</p>
+<hr>
+<p>进入下一节前提一嘴，在技术上我们将Pre-training和Mid-training分开：</p>
+<ul>
+<li>优化上，mid-training往往对应pre-training之后的annealing过程；</li>
+<li>数据上，预训练一般是通识知识，中训练会加入高质量数据，比如更精挑细选的coding、math；</li>
+<li>上下文上，常常会在中训练时做长度外推。</li>
+</ul>
+<figure><a class="zoom" href="img/20261220210025.png"><img src="img/20261220210025.png" alt="图 3" width="1600" height="508" loading="lazy" decoding="async"></a></figure>
+<p>不过技术报告里说的“预训练模型”“Base Model”"Base Model Evaluation"，一般指mid-training之后的checkpoint。</p>
+<p>所以，当我们说“评估预训练模型”时，可能会有歧义：<br>
+A. 我们处于早期消融和决策阶段，GQA的Q:K head比例多少？MoE激活专家比例？Moun真的比AdamW好吗？这些都需要评估才能做出决策；<br>
+B. 好，决策做完了，订好了架构、优化和数据，最后做一次hero run, 得到一个base model的checkpoint。 我们怎么知道（说服大众）这个base model是否比目前已有的开放权重基础模型更好呢？我们需要做一个fancy的榜单放在技术报告里，这也是评估。</p>
+<p>A指的就是预训练阶段的评估，B一般指mid-train之后base model的评估。<br>
+下面第二节的“评估和监控”特指A, 也是这个随记关注的重点。</p>
+<p>B不是本文的关注点，但是也相当重要（即便是写academic paper而言），这里做一个简单的sketch, 并配一些参考资料：</p>
+<ol>
+<li>跨模型的held-out BPB
+<ul>
+<li>说通俗点就是CE Loss。 但是Loss和vocabulary size有关，不同模型用的不同tokenizer所以Loss或者ppl没法直接比较。所以需要归一化一下，也就是Bits-per-Byte loss, a.k.a. BPB（计算公式可以问ChatGPT，反正就是loss底下除以一个数来归一化）。</li>
+<li>一般frontier lab不仅仅会在web data上测BPB，也会在（私有的）领域数据上去测，比如code, stem, math等等。</li>
+<li>参考：一般重心在预训练的frontier lab的blog和report里都会report这一指标，写的详细点的可以参考 <a href="https://microsoft.ai/pdf/mai-thinking-1.pdf" target="_blank" rel="noopener">MAI-Thinking-1</a></li>
+</ul></li>
+<li>下游任务
+<ul>
+<li>多项选择题：大家熟知的MMLU, Hellaswag, BoolQ, ARC等等等等。 但其实多项选择题有两种测试方法，学术论文广为流传的是 算P({A, B, C, D} | 题干 + ABCD选项内容)，选最大的求平均准确率；另一种是算 Norm(P({A, B, C, D}选项内容 | 题干))之后选最大的求准确率。 第一种在训练规模小、或者训练早期噪声会比较大。 不过也很难清晰界定哪种情境下 哪种metric会更好，一种简单粗暴的方法是二者都算，然后挑准确率大的去report。</li>
+<li>生成任务：比如GSM8K、MATH，或者输入MMLU这种多选题的题干和选项内容； 然后去匹配计算pass@1或者F1等等。 噪声大，只有上了一定计算规模后才会涌现这种能力。 而且一般需要在中训练加入一些针对模板的数据。</li>
+<li>参考：AI2在这一块儿公开了很多扎实的metrics和分析。 可以参考<a href="https://arxiv.org/pdf/2501.00656" target="_blank" rel="noopener">OLMo 2</a>，<a href="https://arxiv.org/pdf/2512.13961" target="_blank" rel="noopener">OLMo 3</a>，<a href="https://github.com/allenai/olmes" target="_blank" rel="noopener">OLMES</a>， <a href="https://github.com/allenai/OLMo-Eval/" target="_blank" rel="noopener">OLMo Eval</a>。 其实<a href="https://github.com/EleutherAI/lm-evaluation-harness" target="_blank" rel="noopener">lm-eval-harness</a>里也都配置了同一task的不同metric, 如果你愿意花时间仔细翻看的话。</li>
+</ul>
+<figure><a class="zoom" href="img/20261221152750.png"><img src="img/20261221152750.png" alt="图 4" width="1944" height="700" loading="lazy" decoding="async"></a></figure></li>
+</ol>
+<h2 id="zh-s2">2. 评估和监控，与基础设施：计算效率, 优化稳定性, 系统利用率<a class="anchor" href="#zh-s2" aria-hidden="true" tabindex="-1">#</a></h2>
+<h3 id="zh-s2-1">计算效率<a class="anchor" href="#zh-s2-1" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Scale的第一个问题，评估模型在现有规模表现好坏的手段能否预测其在更大规模的表现好坏</p>
+<p>学术界评估预训练模型常常固定一些设置后，比较不同方法在held-out pretrain data上的cross entropy loss。 不过这套metric在工业界scaling的背景下已经过时。我看到的所有开放前沿预训练模型都用compute efficiency去做架构和算法消融。compute efficiency就是达到相同loss, 新方法相比较baseline所需的Training compute节省了多少倍，也就是下图中的C' / Cbase。 比如1.25x就是效果更好（节省了20%的FLOPs），0.80x就是效果更差（多消耗 25% FLOPs）。</p>
+<figure><a class="zoom" href="img/20261221161651.png"><img src="img/20261221161651.png" alt="图 5" width="1091" height="720" loading="lazy" decoding="async"></a></figure>
+<p>compute efficiency的speedup也分为理论上的计算效率增益（FLOPs），和实际计算效率增益（GPU hours），比如下面是Marin的博客<a href="https://marin.community/blog/2026/06/03/pretraining-speedup/" target="_blank" rel="noopener">Improving our LLM Pretraining Efficiency</a>里dense改MoE的计算效率提升，括号里面3.6x的就是是实际计算效率，外面的是理论计算效率。</p>
+<figure><a class="zoom" href="img/20261221162102.png"><img src="img/20261221162102.png" alt="图 6" width="1672" height="1284" loading="lazy" decoding="async"></a></figure>
+<p>值得注意的是，理论计算效率的提升并不代表实际计算效率也相应提升。下图是 <a href="https://microsoft.ai/pdf/mai-thinking-1.pdf" target="_blank" rel="noopener">MAI-Thinking-1</a>2.2.3节的一个例子（MAI里EG表示Efficiency Gain，也就是我们这里的计算效率）</p>
+<figure><a class="zoom" href="img/20261221163030.png"><img src="img/20261221163030.png" alt="图 7" width="1908" height="656" loading="lazy" decoding="async"></a></figure>
+<p>做消融决策时，理论计算效率和实际计算效率哪个更重要，需要综合infra和data考虑。 比如infra后续会根据架构去优化，或者data efficiency更重要，这时候理论计算效率更重要；如果infra已经固定，在计算资源不那么充足的情况下，就需要重点考虑实际计算效率了。</p>
+<p>为什么计算效率会比CE Loss更有价值呢？ 我总结了以下原因：</p>
+<ul>
+<li><strong>不同scale下的loss improvement不具有直接可比性</strong>： 随着 compute 增大，loss下降曲线逐渐变平。因此，同样的 loss reduction，在不同规模下可能代表完全不同的价值。比如下面的case:
+<figure><a class="zoom" href="img/20261221163826.png"><img src="img/20261221163826.png" alt="图 8" width="1692" height="386" loading="lazy" decoding="async"></a></figure>
+<p>单看 loss，似乎新方法的收益在下降；但从计算效率来看，收益反而在增长。这是因为在 scaling curve 较平坦的区域，即使很小的 loss improvement，也可能对应很大的计算量差异。因此，loss improvement 并不是一个 scale-normalized metric。</p></li>
+<li><strong>判断一个方法是不是值得scale</strong>: 比如下图这个case，纵轴是compute efficiency speedup。Method C 在小模型上可能表现最好，但 Method A 才可能是最值得投入大规模训练资源的方法。工业界关心的正是这种趋势，因为不可能把每一种 architecture modification 都放到 frontier scale 上验证。
+<figure><a class="zoom" href="img/20261221164410.png"><img src="img/20261221164410.png" alt="图 9" width="1306" height="914" loading="lazy" decoding="async"></a></figure>
+<p>另外一个<a href="https://microsoft.ai/pdf/mai-thinking-1.pdf" target="_blank" rel="noopener">MAI-Thinking-1</a>2.2.3节的真实例子：</p>
+<figure><a class="zoom" href="img/20261221164626.png"><img src="img/20261221164626.png" alt="图 10" width="1850" height="1188" loading="lazy" decoding="async"></a></figure></li>
+<li><strong>统一衡量不同类型的改进</strong>：Compute Efficiency 可以将不同研究方向的收益映射到同一个指标，这样就可以比较 architecture、optimization、data 等不同方面的改进对预训练的贡献，例如下面这个case：
+<figure><a class="zoom" href="img/20261221164818.png"><img src="img/20261221164818.png" alt="图 11" width="1680" height="468" loading="lazy" decoding="async"></a></figure>
+<p>我推荐阅读Marin的<a href="https://marin.community/blog/2026/06/03/pretraining-speedup/" target="_blank" rel="noopener">Improving our LLM Pretraining Efficiency</a>来体验这个改进过程</p></li>
+</ul>
+<p>另外，<a href="https://goombalab.github.io/blog/2026/compute-efficiency/" target="_blank" rel="noopener">Compute Efficiency</a>是最近的一篇很好的关于Compute Efficiency为什么比Cross-Entropy更好的博客。这里引用一下其对于学术界也去报告计算效率的倡议：</p>
+<figure><a class="zoom" href="img/20261221165534.png"><img src="img/20261221165534.png" alt="图 12" width="1666" height="1374" loading="lazy" decoding="async"></a></figure>
+<p>比如<a href="https://arxiv.org/pdf/2603.15031" target="_blank" rel="noopener">Attention Residual</a> ：</p>
+<figure><a class="zoom" href="img/20261221170016.png"><img src="img/20261221170016.png" alt="图 13" width="1712" height="1354" loading="lazy" decoding="async"></a></figure>
+<p><strong>不过对于方法类的学术论文，也不太可能跑很多点去拟合scaling laws曲线。如何在有限的资源下 有效高效地report compute efficiency，大概是我之后要考虑的问题。</strong></p>
+<hr>
+<h3 id="zh-s2-2">优化稳定性<a class="anchor" href="#zh-s2-2" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Scale的另一个问题就是优化稳定性。优化不稳定突出表现在频繁loss spike和grad norm 不稳定。</p>
+<p>我们当然希望做好早期的决策，然后最终有一个相对平滑的loss下降曲线，和稳定的优化梯度。不过小规模的实验往往暴露不出大规模训练中的优化不稳定问题，真的在大规模训练中遇到spike，那便只能兵来将挡 水来土掩：</p>
+<ul>
+<li>Case 1: <a href="https://www.kimi.com/en/blog/kimi-k2?_hsmi=430580254&amp;utm_source=chatgpt.com" target="_blank" rel="noopener">Kimi K2</a>在将 Muon scale up 的过程中发现了 attention logit explosion 的问题，而且这个现象在 Muon 中比在 AdamW 中更容易出现。已有的 logit soft-capping 和 QK-Norm 并不能很好地解决他们所面临的问题。于是 Kimi 在每个 training step 中获取每一层、每一个 attention head 的 maximum attention logit，并根据这个值去 rescale 对应的 Q、K projection weights，也就是我们熟知的 QK-Clip。
+<figure><a class="zoom" href="img/20261221180504.png"><img src="img/20261221180504.png" alt="图 14" width="1600" height="634" loading="lazy" decoding="async"></a></figure></li>
+<li>Case 2: <a href="https://marin.community/blog/2025/10/28/marin-32b-retro/" target="_blank" rel="noopener">Marin 32B</a> 用llama的架构训一半遇到spike
+<figure><a class="zoom" href="img/20261221180913.png"><img src="img/20261221180913.png" alt="图 15" width="1604" height="1052" loading="lazy" decoding="async"></a></figure>
+<p>在尝试多种方法无果后，中途在架构里加上qwen的qk-norm解决问题</p>
+<figure><a class="zoom" href="img/20261221181003.png"><img src="img/20261221181003.png" alt="图 16" width="1796" height="1552" loading="lazy" decoding="async"></a></figure></li>
+<li>Case 3: 除了架构和优化，spike也可能来自data。 <a href="https://marin.community/blog/2025/10/28/marin-32b-retro/" target="_blank" rel="noopener">Marin 32B</a>和<a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#mystery-3the-noisy-loss" target="_blank" rel="noopener">Smol Training Playbook The Training Marathon</a>发现不合理的Shuffling， 以及<a href="https://microsoft.ai/news/frontier-pre-training-at-microsoft-ai/?utm_source=chatgpt.com" target="_blank" rel="noopener">MAI-2-Base</a> 发现有一段 license header 在句子中间被截断，都有导致loss spike, 并通过data debugging得到解决
+<figure><a class="zoom" href="img/20261221182102.png"><img src="img/20261221182102.png" alt="图 17" width="2436" height="1478" loading="lazy" decoding="async"></a></figure></li>
+</ul>
+<p>从上面的cases中，我们确实看到了这些报告和公开反思展现了在遇到规模化训练时优化不稳定时是如何顺藤摸瓜解决问题的。 不过让我好奇的是，如何在早期决策时防患于未然。我在<a href="https://microsoft.ai/news/frontier-pre-training-at-microsoft-ai/?utm_source=chatgpt.com" target="_blank" rel="noopener">MAI-2-Base</a><br>
+中看到这样一句话：Training loss for MAI Base 1 and MAI Base 2. MAI Base 2’s training was smooth over the full training horizon. We credit that to our focus on careful scaling ladders and incremental refinement of our training recipe.</p>
+<figure><a class="zoom" href="img/20261221183412.png"><img src="img/20261221183412.png" alt="图 18" width="2122" height="1104" loading="lazy" decoding="async"></a></figure>
+<p>我相信这些前沿模型在前期是做了大量相关的工作和研究的，但是很可惜，我在公开报告很难找到具体详细的披露（早年的<a href="https://arxiv.org/pdf/2501.00656" target="_blank" rel="noopener">OLMo 2</a>是有一些分析的；另外Marin是全公开的，但很难将其决策的东西从是不是为了compute efficiency里解藕出来），大多是看到出问题时它们才会说通过什么指标监控得到的 或者 pick一两个指标展示一下（比如下面beam这个）</p>
+<figure><a class="zoom" href="img/20261221190600.png"><img src="img/20261221190600.png" alt="图 19" width="1848" height="1072" loading="lazy" decoding="async"></a></figure>
+<p>所以这里偏个题，总结一下我在读过（极其有限）的学术论文中总结一些tricks吧!</p>
+<ol>
+<li><strong>probing多多益善</strong>：在 小规模上寻找不稳定性的 precursor。 Loss spike 往往是一个相对滞后的 signal。我们更希望找到一些在训练还没有炸的时候，就已经表现出异常的 metrics。比如每一层的residual stream norm和gradient norm随深度增加是否稳定，Maximum attention logit是否随模型规模和训练时长增长，Expert load imbalance是否随专家数量和模型规模恶化，等等等等, 可以参考<a href="https://forge.coreweave.com/wandb/marin-community/marin_moe/reports/535B-A23B-18T-Token-Hero-Run-Scaling-Ladder--VmlldzoxNzc2MDM5Ng" target="_blank" rel="noopener">Marin W&amp;B</a>。但是具体怎么察觉可能还是需要sense吧。</li>
+<li><strong>主动去压力测试</strong>： 比如<a href="https://arxiv.org/pdf/2605.12492" target="_blank" rel="noopener">Pion</a> 里的Normalization-free pretraining, <a href="https://arxiv.org/pdf/2601.19895" target="_blank" rel="noopener">KEEL</a>里的深度测试和大学习率抗压测试等等。</li>
+</ol>
+<hr>
+<h3 id="zh-s2-3">系统利用率<a class="anchor" href="#zh-s2-3" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>理论 compute efficiency 的提升并不一定能等比例地转化为实际 compute efficiency 的提升。另一方面，到了几千张 GPU、持续数月的训练规模，哪怕几个百分点的系统利用率损失，也意味着相当可观的计算资源浪费。 一般关注以下几个指标：</p>
+<ul>
+<li><strong>Throughput（tokens/s/GPU）：</strong> 每张 GPU 单位时间内处理的 tokens 数量。</li>
+<li><strong>MFU（Model FLOPs Utilization）：</strong> 模型有效计算占硬件理论峰值计算能力的比例。</li>
+<li><strong>Goodput：</strong> 考虑硬件故障、checkpointing、restart 和 rollback 等开销后，实际产生有效训练进展的速率。</li>
+</ul>
+<p>除了关注这些指标的绝对值，也需要关注它们在整个 training run 中的稳定性。和优化稳定性类似，很多系统层面的问题也只有在 scale up 之后才会暴露。</p>
+<p>比如 <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook?utm_source=chatgpt.com#mystery-1the-vanishing-throughput" target="_blank" rel="noopener">The Smol Training Playbook</a> 中两个有意思的 cases：</p>
+<ul>
+<li><strong>Case 1:</strong> 完整训练数据集超出了共享存储的缓存容量，导致频繁的远程数据读取。通过关联 throughput drops 和 disk read latency spikes 定位问题，最终将数据迁移至本地 NVMe storage。
+<figure><a class="zoom" href="img/20261222141657.png"><img src="img/20261222141657.png" alt="图 20" width="1340" height="746" loading="lazy" decoding="async"></a></figure></li>
+<li><strong>Case 2:</strong> 更长的 training horizon 导致 dataloader 产生过大的数据索引，带来 shared memory 开销。通过在单节点上改变 training steps 的配置复现并解决了问题。
+<figure><a class="zoom" href="img/20261222141722.png"><img src="img/20261222141722.png" alt="图 21" width="1348" height="862" loading="lazy" decoding="async"></a></figure></li>
+</ul>
+<p>这两个 cases 有意思的地方在于，系统层面的 scaling 不仅仅是 model size 和 GPU 数量的 scaling，也包括 dataset size 和 training horizon 的 scaling。 所以除了常规的 profiling 和 runtime monitoring，在 hero run 之前，也有必要针对这些不同的 scaling dimensions 做一些压力测试。而且这类测试不一定需要大量的计算资源，比如上面的 Case 2 在单节点上就可以复现。</p>
+<p>我没完全学明白Infra， 细节跳过！</p>
+<hr>
+<h3 id="zh-s2-4">其他<a class="anchor" href="#zh-s2-4" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>看<a href="https://forge.coreweave.com/wandb/marin-community/marin_moe/reports/535B-A23B-18T-Token-Hero-Run-Scaling-Ladder--VmlldzoxNzc2MDM5Ng" target="_blank" rel="noopener">Marin W&amp;B</a>我们知道，还有很多可以监控模型训练过程的表现，比如下图中的在C4、Dolma、Wikipedia、Reddit、代码和学术文本的eval loss，以及下游任务（如MMLU）的准确率等等。</p>
+<figure><a class="zoom" href="img/20261221193536.png"><img src="img/20261221193536.png" alt="图 22" width="1600" height="543" loading="lazy" decoding="async"></a></figure>
+<p>不过我想，如果training loss能较为平滑的下降，优化稳定性和系统利用率也没差，大概这些cross domain task能力也能稳步提升吧！</p>
+<p>如果出了相反或者超出预期的结果，那就检查一下data mix和data pipeline!<br>
+参考<a href="https://github.com/marin-community/marin/issues/820?utm_source=chatgpt.com" target="_blank" rel="noopener">Marin Github Issue #820</a></p>
+<figure><a class="zoom" href="img/20261221194238.png"><img src="img/20261221194238.png" alt="图 23" width="1756" height="1398" loading="lazy" decoding="async"></a></figure>
+<h2 id="zh-s3">3. 缩放定律，超参迁移，和外推<a class="anchor" href="#zh-s3" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>预训练消融决策包含了architecture、data mixture、batch size、learning rate、momentum、parameter initialization 等等，大厂也不可能在 frontier scale 上逐一验证这些选择。Frontier pretraining一般用scaling laws为指导原则，用小规模实验来指导大规模训练。</p>
+<p>Marin Delphi的博客<a href="https://marin.community/blog/2026/05/11/delphi/" target="_blank" rel="noopener">Scaling Laws That Extrapolate 300× Past the Fit</a>关于这块儿的入门介绍写的太好了，所以这里我便不再拾人牙慧。 以下列一些核心内容sketch:</p>
+<ol>
+<li><strong>Scaling Recipe, Scaling Suite and Scaling Law</strong>:
+<ul>
+<li><strong>Scaling Recipe</strong>：给定计算预算，如何确定模型的架构、参数量、数据量、batch size、learning rate 等训练配置。</li>
+<li><strong>Scaling Suite</strong>：按照同一套 Scaling Recipe，在不同计算规模下训练得到的一系列模型。</li>
+<li><strong>Scaling Law</strong>：基于这些实验结果拟合出来的计算资源与模型表现之间的经验关系。</li>
+</ul></li>
+<li><strong>Hyperparameter Transfer：如何得到一套好的 Scaling Recipe？</strong>
+<ul>
+<li>Delphi 的基本实验流程如下：
+<p>在一个小规模的 reference model 上充分搜索超参数。<br>
+建立超参数随模型规模和训练长度变化的规则。<br>
+在多个计算预算下进行模型参数-训练数据量的 IsoFLOP Sweep。<br>
+取每个计算预算下的 compute-optimal point，拟合 Scaling Law。<br>
+在更大的计算规模下训练模型，验证外推结果。</p></li>
+<li>听上去make sense，不过Delphi第一次尝试就翻车了
+<figure><a class="zoom" href="img/20261221215007.png"><img src="img/20261221215007.png" alt="图 24" width="942" height="772" loading="lazy" decoding="async"></a></figure></li>
+<li>Delphi 认为主要的问题是原有的超参数迁移规则没有充分考虑 training horizon 的变化。随后进行了两个关键修改：
+<ul>
+<li>Learning Rate Scaling 不仅需要考虑 Model Width 和 Batch Size，还需要考虑 Training Horizon。参考 <a href="https://arxiv.org/pdf/2512.22382" target="_blank" rel="noopener">Complete(d)P</a>；</li>
+<li>使用 AdamH，降低超参数迁移的复杂度 (ofc Marin后来改用MuonH了)。AdamH 通过约束 projection weight 的 Frobenius Norm，消除了这部分权重对 weight decay 调参的需求，同时表现出了更好的跨宽度学习率迁移性质。
+<figure><a class="zoom" href="img/20261221215328.png"><img src="img/20261221215328.png" alt="图 25" width="1644" height="1174" loading="lazy" decoding="async"></a></figure></li>
+</ul></li>
+<li>外推也大获成功！
+<figure><a class="zoom" href="img/20261221224123.png"><img src="img/20261221224123.png" alt="图 26" width="1716" height="1124" loading="lazy" decoding="async"></a></figure></li>
+</ul></li>
+<li><strong>有了scaling recipe, scaling suite和scaling laws</strong>
+<ol>
+<li>可以用来作为baseline来通过compute efficiency指导消融决策：</li>
+<li>可以指导frontier scale训练的超参数选择</li>
+<li>可以预估frontier scale训练的结果</li>
+</ol></li>
+</ol>
+<p>算力不够在指数空间里爆搜，也可以加点prior然后坐标下降<strong>coordinate-wise hyperparameter search</strong>。 此事在<a href="https://arxiv.org/pdf/2509.02046" target="_blank" rel="noopener">Marin Fantastic Optimizers</a>里亦有记载：</p>
+<figure><a class="zoom" href="img/20261222150918.png"><img src="img/20261222150918.png" alt="图 27" width="1974" height="830" loading="lazy" decoding="async"></a></figure>
+<p>超参搜索之外的快速选超参free lunch:</p>
+<ul>
+<li>关于挑batch size <a href="https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook#training-compass-why--what--how" target="_blank" rel="noopener">The Smol Training Playbook</a>
+<figure><a class="zoom" href="img/20261222145823.png"><img src="img/20261222145823.png" alt="图 28" width="1476" height="736" loading="lazy" decoding="async"></a></figure></li>
+<li>然后挑learning rate，<a href="https://step-law.github.io" target="_blank" rel="noopener">stepfun scaling laws</a>
+<p>（同做HP Scaling Laws， Stepfun这个比Deepseek Scaling Laws要新一些）</p>
+<figure><a class="zoom" href="img/20261222150050.png"><img src="img/20261222150050.png" alt="图 29" width="1532" height="1082" loading="lazy" decoding="async"></a></figure></li>
+<li>自己玩玩可以，写论文或者正经训练应该不能这么搞</li>
+</ul>
+<p>一些个人takeaways:</p>
+<ul>
+<li><strong>Scaling Law 在小规模上拟合得好，并不代表它具有良好的外推能力。</strong> 需要真正的 held-out scale 来验证。</li>
+<li><strong>Scaling Law 的外推失败本身也是一种有价值的 signal。</strong> 它可能意味着我们的 Training Recipe 中遗漏了某种 scale-dependent factor。比如这里的token horizon和weight decay。</li>
+<li>muP好呀，muP得好好学</li>
+<li>Hyperball好呀，Hyperball也得多用用。
+<p>隔壁<a href="https://microsoft.ai/pdf/Frontier-Pre-training-at-Microsoft-AI.pdf" target="_blank" rel="noopener">MAI-2-Base</a>还在苦苦拟合LR * WD的scaling laws：</p>
+<figure><a class="zoom" href="img/20261221223030.png"><img src="img/20261221223030.png" alt="图 30" width="1682" height="1492" loading="lazy" decoding="async"></a></figure></li>
+<li>一些core ml的工具也好呀，再也不敢对贝叶斯大人大不敬了
+<figure><a class="zoom" href="img/20261221215554.png"><img src="img/20261221215554.png" alt="图 31" width="1724" height="1518" loading="lazy" decoding="async"></a></figure></li>
+</ul>
+<h2 id="zh-s4">4. 杂记：国模2026，预训练之外与预训练, 和2027<a class="anchor" href="#zh-s4" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>这里有一个好的综述 <a href="https://mars-tin.github.io/blogs/posts/open_recipes_pretraining.html?utm_source=chatgpt.com#ch13" target="_blank" rel="noopener">Reading Open-Weight Recipes: Pretraining</a></p>
+<p>虽然上面的笔记都以海外的open frontier pretraining为主，但是2026年的国模的一些创新是非常有洞见且让人激动的！在年末，也是这个随记接近末尾，简单回忆一下。<br>
+下面的引用链接： <a href="https://www.deepseek.com/en/transparency/?utm_source=chatgpt.com" target="_blank" rel="noopener">DeepSeek-V4</a> | <a href="https://arxiv.org/abs/2609.19969?utm_source=chatgpt.com" target="_blank" rel="noopener">DeepSeek-V4.1-Flash</a> | <a href="https://arxiv.org/abs/2607.24653?utm_source=chatgpt.com" target="_blank" rel="noopener">Kimi K3</a> | <a href="https://arxiv.org/abs/2608.30320?utm_source=chatgpt.com" target="_blank" rel="noopener">Qwen3.8-Flash-Next</a> | <a href="https://arxiv.org/abs/2602.10604?utm_source=chatgpt.com" target="_blank" rel="noopener">Step 3.5 Flash</a> | <a href="https://z.ai/blog/glm-5.3-flash" target="_blank" rel="noopener">GLM-5.3-Flash</a></p>
+<h3 id="zh-s4-1">架构<a class="anchor" href="#zh-s4-1" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>a. 残差链接创新:<br>
+Deepseek V4的mHC, Kimi K3的AttnRes, Qwen3.8-Flash-Next的Gated Residual...<br>
+我也有幸有机会能follow这些创新, 并围绕残差链接做了大量工作 <a href="https://arxiv.org/pdf/2609.32534" target="_blank" rel="noopener">DepthBench</a>：</p>
+<figure><a class="zoom" href="img/20261221234544.png"><img src="img/20261221234544.png" alt="图 32" width="2350" height="1012" loading="lazy" decoding="async"></a></figure>
+<p>b. 稀疏的新维度<br>
+DeepSeek V4.1-Flash的Engram, Qwen3.8-Flash-Next的n-gram embedding<br>
+Scaling law 中的 parameter count 可能需要进一步拆分...<br>
+啊 好感兴趣啊这个小东西，之后应该会好好把玩一番。<br>
+相比MAI的幽默消融，我还是更相信Qwen</p>
+<p>c. 混合注意力机制<br>
+Deepseek V4的CSA+HCA, Kimi K3的KDA+MLA, GLM-5.3-Flash的Linear + Global Attention...<br>
+目前我还不是很了解这个方向，不多写了。 海模相对于国模在这块儿相对没有这么多花活，很多就是SWA混合，效果上也能打，就是infra扣的没有国模紧</p>
+<p>d. Prefill和Decode计算深度节藕<br>
+DeepSeek V4.1-Flash 的 causal encoder-decoder。和混合注意力一样 还没完全弄懂...</p>
+<h3 id="zh-s4-2">优化<a class="anchor" href="#zh-s4-2" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>a. Head-wise Muon<br>
+GLM的Muon Split, Kimi K3的per-head Muon, DeepSeek V4.1-Flash的Head-wise Muon，Step 3.5 Flash和Qwen3.8-Flash-Next的Polar Express<br>
+Muon在我心中是优美的，但也不完全优美，Head-wise Muon亦如此。 让子弹飞一会儿。</p>
+<p>b. WSD v.s. Cosine Decay<br>
+Kimi K3从WSD退回Cosine Decay了。依旧让子弹飞一会儿。<br>
+一般没啥人搜scaling laws的时候用cosine decay吧？ （挠头）</p>
+<figure><a class="zoom" href="img/20261222000932.png"><img src="img/20261222000932.png" alt="图 33" width="2396" height="516" loading="lazy" decoding="async"></a></figure>
+<h3 id="zh-s4-3">数据<a class="anchor" href="#zh-s4-3" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>不懂</p>
+<h3 id="zh-s4-4">Infra<a class="anchor" href="#zh-s4-4" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>学不明白，圣诞假后务必要让同事给我讲明白MiniMax M4</p>
+<hr>
+<p>列一些最近刷到的观点和博客</p>
+<p><strong>Efficiency</strong>与预训练:</p>
+<ul>
+<li>老生常谈了，工业界几乎所有的模型相对于optimal的(模型大小, 数据量)配比都是overtrained，因为开销不仅存在于预训练，还有后训练、inference的trade-off</li>
+<li><a href="https://sadhikamalladi.github.io/blog/2026/12/16/end-to-end-scaling/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>How to Fit End-to-End Scaling Laws</strong></a> : Pre-training optimal 不等于 End-to-end optimal</li>
+</ul>
+<p><strong>Safety</strong>与预训练: safety得好好学啊，2027年不会对safety大人大不敬了<br>
+<a href="https://alignment.anthropic.com/2026/pretraining-misalignment/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Pretraining data can play a large role in misalignment</strong></a></p>
+<ul>
+<li>传统的 data curation 主要关注 data quality、diversity、deduplication 和 downstream capabilities，但 alignment 本身也可以成为 pre-training data selection 的优化目标。</li>
+</ul>
+<p><a href="https://openai.com/safety-alignment/cot-monitorability-model-lifecycle/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>What affects chain-of-thought monitorability across the model lifecycle?</strong></a></p>
+<ul>
+<li>更低的 base-model perplexity 可以提升模型不依赖显式 CoT 的推理能力。Architecture 的改变也会影响这种能力。随着模型变强，仅通过 CoT 监控模型行为可能越来越困难。</li>
+<li>这玩意儿居然也是上个月的新博客，感觉每个月都能看一遍</li>
+</ul>
+<p><a href="https://www.anthropic.com/news/expanding-safeguards-ai-research?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Expanding our safeguards on AI research</strong></a></p>
+<ul>
+<li>A/真是%啊</li>
+</ul>
+<p><strong>Frontier AI Pacing</strong>与预训练<br>
+<a href="https://openai.com/index/perplexity-and-intelligence/?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Perplexity and Intelligence</strong></a> v.s. <a href="https://www.anthropic.com/research/measuring-capabilities-pacing-frontier?utm_source=chatgpt.com" target="_blank" rel="noopener"><strong>Measuring model capabilities for pacing the frontier</strong></a></p>
+<ul>
+<li>前段时间超火的隔空交流</li>
+</ul>
+<figure><a class="zoom" href="img/20261221230457.png"><img src="img/20261221230457.png" alt="图 34" width="1600" height="757" loading="lazy" decoding="async"></a></figure>
+<p><strong>RSI</strong>与预训练</p>
+<ul>
+<li>A/和OAI这两家现在到啥程度了？ 有无知情人士</li>
+</ul>
+<hr>
+<p>年中和同事吃午饭的时候大家有几次聊到这篇论文<br>
+<a href="https://arxiv.org/pdf/2604.21691" target="_blank" rel="noopener">There Will Be a Scientific Theory of Deep Learning</a></p>
+<p>年底的时候刷到<a href="https://arxiv.org/pdf/2611.35517" target="_blank" rel="noopener">Universal scaling law</a>又想起来</p>
+<p>Pre-training会迎来力学时刻吗？</p>
+<h2 id="zh-s5">6. 结尾<a class="anchor" href="#zh-s5" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>行笔至此，已是2026年末，我对大模型这座宏伟大厦的认知，仍停留在门外汉的浅尝辄止。<br>
+就用高中物理教材扉页的一首印象深刻的打油诗结尾吧：</p>
+<figure><a class="zoom" href="img/20261220172920.png"><img src="img/20261220172920.png" alt="图 35" width="1600" height="701" loading="lazy" decoding="async"></a></figure>
+<p>踏上open frontier的石阶，close frontier还在九霄云外，真是无穷无尽。<br>
+还是先学下去吧，或许明年这时候再看这个笔记，我能笑着说：“笔者还欠费功夫”。</p>
+<hr>
+<p>开个玩笑，上面的不是结尾，只是装个谦虚和深刻。<br>
+下面这个才是真正的结尾：</p>
+<figure><a class="zoom" href="img/20261220172613.png"><img src="img/20261220172613.png" alt="图 36" width="1176" height="626" loading="lazy" decoding="async"></a></figure>
+<p>我们需要一个美丽的盛夏，我会去读散文和诗。<br>
+当然，我还是更想大吃大喝大睡。</p>
+</div>
+<footer class="post-footer">
+<span><a href="../">← 全部文章</a> · <a href="../../">主页</a></span>
+<a href="#top">↑ 回到顶部</a>
+</footer>
+</article>
+</div>
+<aside class="toc-side" data-l="en"><nav aria-label="Contents"><p class="toc-label">Contents</p><ul>
+<li><a href="#en-s1">1. Preliminaries</a></li>
+<li><a href="#en-s2">2. Evaluation, monitoring and infrastructure: compute efficiency, optimization stability and system utilization</a></li>
+<li><a href="#en-s2-1" class="sub">Compute efficiency</a></li>
+<li><a href="#en-s2-2" class="sub">Optimization stability</a></li>
+<li><a href="#en-s2-3" class="sub">System utilization</a></li>
+<li><a href="#en-s2-4" class="sub">Other</a></li>
+<li><a href="#en-s3">3. Scaling laws and extrapolation</a></li>
+<li><a href="#en-s4">4. Miscellany: Chinese models in 2026, beyond pre-training and pre-training, and 2027</a></li>
+<li><a href="#en-s4-1" class="sub">Architecture</a></li>
+<li><a href="#en-s4-2" class="sub">Optimization</a></li>
+<li><a href="#en-s4-3" class="sub">Data</a></li>
+<li><a href="#en-s4-4" class="sub">Infra</a></li>
+<li><a href="#en-s5">5. Closing</a></li>
+</ul></nav></aside>
+<aside class="toc-side" data-l="zh"><nav aria-label="目录"><p class="toc-label">目录</p><ul>
+<li><a href="#zh-s1">1. 前置</a></li>
+<li><a href="#zh-s2">2. 评估和监控，与基础设施：计算效率, 优化稳定性, 系统利用率</a></li>
+<li><a href="#zh-s2-1" class="sub">计算效率</a></li>
+<li><a href="#zh-s2-2" class="sub">优化稳定性</a></li>
+<li><a href="#zh-s2-3" class="sub">系统利用率</a></li>
+<li><a href="#zh-s2-4" class="sub">其他</a></li>
+<li><a href="#zh-s3">3. 缩放定律，超参迁移，和外推</a></li>
+<li><a href="#zh-s4">4. 杂记：国模2026，预训练之外与预训练, 和2027</a></li>
+<li><a href="#zh-s4-1" class="sub">架构</a></li>
+<li><a href="#zh-s4-2" class="sub">优化</a></li>
+<li><a href="#zh-s4-3" class="sub">数据</a></li>
+<li><a href="#zh-s4-4" class="sub">Infra</a></li>
+<li><a href="#zh-s5">6. 结尾</a></li>
+</ul></nav></aside>
+</main>
+<div class="lightbox" hidden><img alt=""></div>
+<script src="../../assets/js/blog.js"></script>
+<script>document.querySelectorAll('[data-switch]').forEach(function(a){a.addEventListener('click',function(e){e.preventDefault();document.querySelector('.lang-switch button[data-set-lang="'+a.getAttribute('data-switch')+'"]').click();window.scrollTo(0,0);});});</script>
+</body>
+</html>

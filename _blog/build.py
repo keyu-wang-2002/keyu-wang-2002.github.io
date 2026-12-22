@@ -32,9 +32,10 @@ MAX_IMG_WIDTH = 1600
 
 POSTS = [
     {
-        "slug": "learning-to-pretrain",
+        "slug": "open-frontier-pretrain",
+        "old_slugs": ["learning-to-pretrain"],  # old URLs redirect here
         "date": "2026-12-22",
-        "default_lang": "zh",
+        "default_lang": "en",  # language of the static HTML that link previews read
         "sources": {
             "zh": "Learning to Pre-train.md",
             "en": "Learning to Pre-train (English).md",
@@ -527,6 +528,30 @@ def build_post(post):
     print(f"wrote blog/{slug}/index.html ({len(images.used)} images)")
 
 
+def build_redirects(post):
+    """Leave a small page at each old URL that forwards to the post."""
+    target = f"/blog/{post['slug']}/"
+    for old in post.get("old_slugs", []):
+        d = REPO / "blog" / old
+        if d.exists():
+            shutil.rmtree(d)
+        d.mkdir(parents=True)
+        (d / "index.html").write_text(f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Redirecting…</title>
+<link rel="canonical" href="{SITE_URL}{target}">
+<meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="0; url={target}">
+<script>location.replace("{target}" + location.search + location.hash);</script>
+</head>
+<body><p><a href="{target}">{target}</a></p></body>
+</html>
+""", encoding="utf-8")
+        print(f"wrote redirect blog/{old}/ -> {target}")
+
+
 def build_index():
     posts = sorted(POSTS, key=lambda p: p["date"], reverse=True)
     titles = {l: f'{LABELS[l]["blog"]} · {AUTHOR}' for l in ("en", "zh")}
@@ -559,4 +584,5 @@ def build_index():
 if __name__ == "__main__":
     for p in POSTS:
         build_post(p)
+        build_redirects(p)
     build_index()
