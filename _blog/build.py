@@ -39,11 +39,6 @@ POSTS = [
             "zh": "Learning to Pre-train.md",
             "en": "Learning to Pre-train (English).md",
         },
-        "description": {
-            "zh": "开放前沿预训练学习随笔：计算效率、优化稳定性、系统利用率、缩放定律与超参迁移，以及 2026 年国模杂记。",
-            "en": "Notes on open frontier pre-training: compute efficiency, optimization stability, "
-                  "system utilization, scaling laws and hyperparameter transfer, and a look at Chinese models in 2026.",
-        },
         "translated_from": {"en": "zh"},
     },
 ]
@@ -51,9 +46,7 @@ POSTS = [
 LABELS = {
     "en": {
         "blog": "Blog",
-        "blog_lead": "Notes and essays, mostly on pre-training.",
         "contents": "Contents",
-        "min_read": "{} min read",
         "translated": "Translated from the Chinese original",
         "home": "Homepage",
         "all_posts": "All posts",
@@ -62,9 +55,7 @@ LABELS = {
     },
     "zh": {
         "blog": "博客",
-        "blog_lead": "随笔与笔记，主要关于预训练。",
         "contents": "目录",
-        "min_read": "约 {} 分钟阅读",
         "translated": "译自中文原文",
         "home": "主页",
         "all_posts": "全部文章",
@@ -421,14 +412,6 @@ class Renderer:
                 f'<p class="toc-label">{inline(label)}</p>\n<ol>\n{lis}\n</ol></nav>')
 
 
-def reading_minutes(text, lang):
-    body = re.sub(r"!\[\[[^\]]+\]\]|\(https?://[^)]+\)", "", text)
-    cjk = len(re.findall(r"[\u4e00-\u9fff]", body))
-    words = len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*", body))
-    minutes = cjk / 400 + words / 230
-    return max(1, round(minutes))
-
-
 # ---------------------------------------------------------------- pages
 
 EARLY_LANG_JS = (
@@ -440,22 +423,19 @@ EARLY_LANG_JS = (
 )
 
 
-def head(title, description, url, default_lang, titles, depth):
+def head(title, url, default_lang, titles, depth):
     up = "../" * depth
     t = html.escape(title)
-    d = html.escape(description)
     return f"""<!doctype html>
 <html lang="{'zh-CN' if default_lang == 'zh' else 'en'}" data-lang="{default_lang}" data-titles='{html.escape(json.dumps(titles, ensure_ascii=False), quote=True)}'>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{t}</title>
-  <meta name="description" content="{d}">
   <meta name="author" content="{AUTHOR}">
   <link rel="canonical" href="{url}">
   <meta property="og:type" content="article">
   <meta property="og:title" content="{t}">
-  <meta property="og:description" content="{d}">
   <meta property="og:url" content="{url}">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="{up}assets/pkq.png" type="image/png">
@@ -496,8 +476,7 @@ def build_post(post):
         title = r.title or slug
         titles[lang] = f"{plain(title)} · {AUTHOR}"
         lab = LABELS[lang]
-        meta = [f'<time datetime="{post["date"]}">{fmt_date(post["date"], lang)}</time>',
-                lab["min_read"].format(reading_minutes(text, lang))]
+        meta = [f'<time datetime="{post["date"]}">{fmt_date(post["date"], lang)}</time>']
         if lang in post.get("translated_from", {}):
             other = post["translated_from"][lang]
             meta.append(f'<span>{lab["translated"]} · '
@@ -526,7 +505,7 @@ def build_post(post):
 
     d = post["default_lang"]
     page = "\n".join([
-        head(titles[d], post["description"][d], url, d, titles, depth=2),
+        head(titles[d], url, d, titles, depth=2),
         "<body>",
         topbar(2),
         '<main class="layout">',
@@ -556,14 +535,13 @@ def build_index():
         lab = LABELS[lang]
         items = "\n".join(
             f'<li class="post-item"><a class="title" href="{p["slug"]}/">{html.escape(p["titles"][lang])}</a>'
-            f'<div class="date"><time datetime="{p["date"]}">{fmt_date(p["date"], lang)}</time></div>'
-            f'<p>{html.escape(p["description"][lang])}</p></li>'
+            f'<div class="date"><time datetime="{p["date"]}">{fmt_date(p["date"], lang)}</time></div></li>'
             for p in posts)
         parts.append(f'<section data-l="{lang}" lang="{"zh-CN" if lang == "zh" else "en"}">'
-                     f'<h1>{lab["blog"]}</h1><p class="lead">{lab["blog_lead"]}</p>'
+                     f'<h1>{lab["blog"]}</h1>'
                      f'<ul class="post-list">\n{items}\n</ul></section>')
     page = "\n".join([
-        head(titles["en"], LABELS["en"]["blog_lead"], f"{SITE_URL}/blog/", "en", titles, depth=1),
+        head(titles["en"], f"{SITE_URL}/blog/", "en", titles, depth=1),
         "<body>",
         topbar(1),
         '<main class="blog-index">',
